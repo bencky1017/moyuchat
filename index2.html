@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MQTT 在线聊天室</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/mqtt@4.3.7/dist/mqtt.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.31.0/dist/umd/supabase.min.js"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#4F46E5',
+                        secondary: '#818CF8',
+                        accent: '#C7D2FE',
+                        dark: '#1E293B',
+                        light: '#F8FAFC'
+                    },
+                    fontFamily: {
+                        inter: ['Inter', 'system-ui', 'sans-serif'],
+                    },
+                },
+            }
+        }
+    </script>
+
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .content-auto {
+                content-visibility: auto;
+            }
+            .scrollbar-hide {
+                -ms-overflow-style: none;
+                scrollbar-width: none;
+            }
+            .scrollbar-hide::-webkit-scrollbar {
+                display: none;
+            }
+            .message-appear {
+                animation: fadeIn 0.3s ease-in-out;
+            }
+            @keyframes fadeIn {
+                from { opacity: 0; transform: translateY(10px); }
+                to { opacity: 1; transform: translateY(0); }
+            }
+    }
+  </style>
+</head>
+
+<body class="bg-gradient-to-br from-dark to-gray-800 text-light font-inter min-h-screen flex flex-col">
+    <!-- 顶部导航栏 -->
+    <header class="bg-dark/80 backdrop-blur-md border-b border-gray-700 py-3 px-4 sticky top-0 z-50">
+        <div class="container mx-auto flex justify-between items-center">
+            <div class="flex items-center space-x-2">
+                <i class="fa fa-comments text-primary text-2xl"></i>
+                <h1 class="text-xl font-bold bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent">
+                    MQTT 在线聊天室</h1>
+            </div>
+            <div id="user-info" class="hidden md:flex items-center space-x-3">
+                <span id="user-id" class="text-sm bg-gray-700/50 px-3 py-1 rounded-full"></span>
+                <button id="logout-btn" class="text-red-400 hover:text-red-300 transition-colors duration-200">
+                    <i class="fa fa-sign-out"></i>
+                </button>
+            </div>
+            <button id="mobile-menu-btn" class="md:hidden text-gray-300 hover:text-white">
+                <i class="fa fa-bars"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- 移动端菜单 -->
+    <div id="mobile-menu"
+        class="fixed inset-0 bg-dark/95 z-50 transform translate-x-full transition-transform duration-300 md:hidden">
+        <div class="p-4 flex justify-end">
+            <button id="close-menu-btn" class="text-gray-300 hover:text-white">
+                <i class="fa fa-times text-xl"></i>
+            </button>
+        </div>
+        <div class="flex flex-col items-center mt-10 space-y-4">
+            <div class="flex items-center space-x-2 mb-6">
+                <i class="fa fa-user-circle-o text-primary text-4xl"></i>
+                <span id="mobile-user-id" class="text-xl"></span>
+            </div>
+            <button id="mobile-logout-btn"
+                class="bg-red-600 hover:bg-red-700 text-white px-6 py-2 rounded-lg transition-colors duration-200">
+                <i class="fa fa-sign-out mr-2"></i>退出登录
+            </button>
+        </div>
+    </div>
+
+    <!-- 主内容区 -->
+    <main class="flex-grow container mx-auto p-4 md:p-6 flex flex-col md:flex-row gap-6">
+        <!-- 侧边栏 -->
+        <aside
+            class="w-full md:w-1/4 bg-gray-800/50 backdrop-blur-sm rounded-xl p-4 border border-gray-700/50 shadow-lg">
+            <div class="mb-4">
+                <h2 class="text-lg font-semibold mb-3 flex items-center">
+                    <i class="fa fa-users text-primary mr-2"></i>在线用户
+                </h2>
+                <div id="user-list" class="space-y-2 max-h-[calc(80vh-200px)] overflow-y-auto scrollbar-hide">
+                    <div class="flex items-center text-gray-400 text-sm">
+                        <i class="fa fa-spinner fa-spin mr-2"></i>
+                        <span>正在加载用户...</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="mt-6">
+                <h2 class="text-lg font-semibold mb-3 flex items-center">
+                    <i class="fa fa-info-circle text-primary mr-2"></i>聊天室信息
+                </h2>
+                <div class="bg-gray-700/30 rounded-lg p-3 text-sm text-gray-300 space-y-2">
+                    <p><span class="text-gray-400">连接状态:</span> <span id="connection-status"
+                            class="text-yellow-400">连接中...</span></p>
+                    <p><span class="text-gray-400">当前话题:</span> <span class="text-primary">自由聊天</span></p>
+                    <p><span class="text-gray-400">用户数:</span> <span id="user-count">0</span></p>
+                </div>
+            </div>
+        </aside>
+
+        <!-- 聊天区域 -->
+        <section
+            class="w-full md:w-3/4 bg-gray-800/30 backdrop-blur-sm rounded-xl border border-gray-700/50 shadow-lg flex flex-col overflow-hidden">
+            <div id="chat-messages" class="flex-grow p-4 overflow-y-auto scrollbar-hide max-h-[calc(80vh-120px)]">
+                <div class="flex justify-center items-center h-full">
+                    <div class="text-center">
+                        <i class="fa fa-comments-o text-4xl text-gray-500 mb-3"></i>
+                        <p class="text-gray-400">聊天室是空的，发送第一条消息吧！</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 输入区域 -->
+            <div class="border-t border-gray-700/50 p-4">
+                <div class="relative">
+                    <input type="text" id="message-input" placeholder="输入消息..."
+                        class="w-full bg-gray-700/50 border border-gray-600 rounded-full py-3 px-4 pr-12 focus:outline-none focus:ring-2 focus:ring-primary/50 transition-all duration-200 placeholder-gray-400">
+                    <button id="send-btn"
+                        class="absolute right-2 top-1/2 transform -translate-y-1/2 bg-primary hover:bg-primary/90 text-white rounded-full w-10 h-10 flex items-center justify-center transition-all duration-200">
+                        <i class="fa fa-paper-plane"></i>
+                    </button>
+                </div>
+                <div class="flex justify-between items-center mt-2 text-xs text-gray-400">
+                    <p>按 Enter 发送消息，Shift+Enter 换行</p>
+                    <button id="clear-btn" class="hover:text-gray-300 transition-colors duration-200">
+                        <i class="fa fa-trash-o mr-1"></i>清空聊天
+                    </button>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- 底部信息 -->
+    <footer class="bg-dark/80 backdrop-blur-md border-t border-gray-700 py-3 px-4 text-center text-xs text-gray-500">
+        <p>© 2025 MQTT 在线聊天室 | 使用 Supabase 和 MQTT 协议构建</p>
+    </footer>
+
+    <script>
+        // 配置 Supabase
+        const supabaseUrl = 'https://your-project.supabase.co';
+        const supabaseKey = 'your-anon-key';
+        const supabase = supabase.createClient(supabaseUrl, supabaseKey);
+
+        // 配置 MQTT
+        const mqttHost = 'wss://your-mqtt-broker.com:8084/mqtt';
+        const mqttOptions = {
+            clean: true,
+            connectTimeout: 4000,
+            clientId: `mqtt_chat_${Math.random().toString(16).substr(2, 8)}`,
+            username: 'your-mqtt-username',
+            password: 'your-mqtt-password'
+        };
+
+        // 全局变量
+        let client = null;
+        let userId = null;
+        let userName = null;
+        let userColor = null;
+
+        // DOM 元素
+        const chatMessages = document.getElementById('chat-messages');
+        const messageInput = document.getElementById('message-input');
+        const sendBtn = document.getElementById('send-btn');
+        const clearBtn = document.getElementById('clear-btn');
+        const userList = document.getElementById('user-list');
+        const userIdElement = document.getElementById('user-id');
+        const mobileUserIdElement = document.getElementById('mobile-user-id');
+        const connectionStatus = document.getElementById('connection-status');
+        const userCount = document.getElementById('user-count');
+        const logoutBtn = document.getElementById('logout-btn');
+        const mobileLogoutBtn = document.getElementById('mobile-logout-btn');
+        const mobileMenuBtn = document.getElementById('mobile-menu-btn');
+        const closeMenuBtn = document.getElementById('close-menu-btn');
+        const mobileMenu = document.getElementById('mobile-menu');
+
+        // 初始化
+        async function init() {
+            await checkAuth();
+            connectMQTT();
+            setupEventListeners();
+        }
+
+        // 检查认证状态
+        async function checkAuth() {
+            const { data: { session } } = await supabase.auth.getSession();
+
+            if (session) {
+                // 用户已登录
+                userId = session.user.id;
+                await fetchUserProfile();
+            } else {
+                // 用户未登录，创建匿名用户
+                const { data, error } = await supabase.auth.signInAnonymously();
+
+                if (error) {
+                    console.error('登录失败:', error);
+                    alert('无法创建用户，请重试');
+                } else {
+                    userId = data.user.id;
+                    await createUserProfile();
+                    await fetchUserProfile();
+                }
+            }
+        }
+
+        // 创建用户资料
+        async function createUserProfile() {
+            const randomNames = ['旅行者', '探索者', '梦想家', '冒险家', '思考者', '观察者', '自由人', '漫游者'];
+            const randomColors = ['#4F46E5', '#8B5CF6', '#EC4899', '#F43F5E', '#10B981', '#3B82F6', '#F59E0B', '#EF4444'];
+
+            userName = `${randomNames[Math.floor(Math.random() * randomNames.length)]}${Math.floor(Math.random() * 100)}`;
+            userColor = randomColors[Math.floor(Math.random() * randomColors.length)];
+
+            const { error } = await supabase
+                .from('profiles')
+                .insert([{ id: userId, username: userName, color: userColor }]);
+
+            if (error) console.error('创建用户资料失败:', error);
+        }
+
+        // 获取用户资料
+        async function fetchUserProfile() {
+            const { data, error } = await supabase
+                .from('profiles')
+                .select('username, color')
+                .eq('id', userId)
+                .single();
+
+            if (error) {
+                console.error('获取用户资料失败:', error);
+                await createUserProfile();
+                await fetchUserProfile();
+            } else {
+                userName = data.username;
+                userColor = data.color;
+                updateUserInterface();
+            }
+        }
+
+        // 更新用户界面
+        function updateUserInterface() {
+            userIdElement.textContent = userName;
+            mobileUserIdElement.textContent = userName;
+            userIdElement.style.backgroundColor = userColor + '33';
+            userIdElement.style.border = `1px solid ${userColor}55`;
+        }
+
+        // 连接 MQTT 服务器
+        function connectMQTT() {
+            client = mqtt.connect(mqttHost, mqttOptions);
+
+            client.on('connect', () => {
+                console.log('MQTT 连接成功');
+                connectionStatus.textContent = '已连接';
+                connectionStatus.className = 'text-green-400';
+
+                // 订阅聊天主题
+                client.subscribe('chat/public', (err) => {
+                    if (!err) {
+                        console.log('已订阅公共聊天主题');
+                        // 发布加入消息
+                        publishMessage('加入了聊天室', 'system');
+                        // 获取在线用户
+                        requestUserList();
+                    } else {
+                        console.error('订阅失败:', err);
+                        connectionStatus.textContent = '订阅失败';
+                        connectionStatus.className = 'text-red-400';
+                    }
+                });
+            });
+
+            client.on('message', (topic, message) => {
+                const msg = JSON.parse(message.toString());
+                processMessage(msg);
+            });
+
+            client.on('reconnect', () => {
+                console.log('MQTT 重新连接中...');
+                connectionStatus.textContent = '重新连接中...';
+                connectionStatus.className = 'text-yellow-400';
+            });
+
+            client.on('error', (err) => {
+                console.error('MQTT 连接错误:', err);
+                connectionStatus.textContent = '连接错误';
+                connectionStatus.className = 'text-red-400';
+            });
+
+            client.on('close', () => {
+                console.log('MQTT 连接已关闭');
+                connectionStatus.textContent = '已断开';
+                connectionStatus.className = 'text-red-400';
+            });
+        }
+
+        // 处理接收到的消息
+        function processMessage(msg) {
+            if (msg.type === 'chat') {
+                appendMessage(msg);
+            } else if (msg.type === 'system') {
+                appendSystemMessage(msg);
+            } else if (msg.type === 'user_list') {
+                updateUserList(msg.users);
+            }
+        }
+
+        // 发布消息
+        function publishMessage(content, type = 'chat') {
+            const message = {
+                userId,
+                userName,
+                userColor,
+                content,
+                timestamp: new Date().toISOString(),
+                type
+            };
+
+            client.publish('chat/public', JSON.stringify(message));
+
+            if (type === 'chat') {
+                appendMessage(message, true);
+                messageInput.value = '';
+            }
+        }
+
+        // 请求用户列表
+        function requestUserList() {
+            const message = {
+                type: 'request_user_list',
+                userId
+            };
+
+            client.publish('chat/public', JSON.stringify(message));
+        }
+
+        // 更新用户列表
+        function updateUserList(users) {
+            userList.innerHTML = '';
+            userCount.textContent = users.length;
+
+            users.forEach(user => {
+                const isSelf = user.id === userId;
+                const userItem = document.createElement('div');
+                userItem.className = `flex items-center p-2 rounded-lg ${isSelf ? 'bg-gray-700/30' : 'hover:bg-gray-700/20'} transition-colors duration-150`;
+
+                const statusDot = document.createElement('div');
+                statusDot.className = `w-2 h-2 rounded-full mr-2 ${isSelf ? 'bg-primary' : 'bg-green-400'}`;
+
+                const usernameSpan = document.createElement('span');
+                usernameSpan.className = `font-medium ${isSelf ? 'text-primary' : ''}`;
+                usernameSpan.textContent = user.username;
+                usernameSpan.style.color = user.color;
+
+                userItem.appendChild(statusDot);
+                userItem.appendChild(usernameSpan);
+                userList.appendChild(userItem);
+            });
+        }
+
+        // 添加消息到聊天界面
+        function appendMessage(msg, isSelf = false) {
+            const isFirstMessage = chatMessages.innerHTML.includes('聊天室是空的');
+            if (isFirstMessage) chatMessages.innerHTML = '';
+
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `flex ${isSelf ? 'justify-end' : 'justify-start'} mb-4 message-appear`;
+
+            const contentDiv = document.createElement('div');
+            contentDiv.className = `max-w-[80%] ${isSelf ? 'bg-primary/20 text-white' : 'bg-gray-700/50 text-gray-200'} rounded-lg p-3 shadow-md`;
+
+            if (!isSelf) {
+                const headerDiv = document.createElement('div');
+                headerDiv.className = 'flex items-center mb-1';
+
+                const usernameSpan = document.createElement('span');
+                usernameSpan.className = 'font-medium mr-2';
+                usernameSpan.textContent = msg.userName;
+                usernameSpan.style.color = msg.userColor;
+
+                const timeSpan = document.createElement('span');
+                timeSpan.className = 'text-xs text-gray-400';
+                timeSpan.textContent = new Date(msg.timestamp).toLocaleTimeString();
+
+                headerDiv.appendChild(usernameSpan);
+                headerDiv.appendChild(timeSpan);
+                contentDiv.appendChild(headerDiv);
+            }
+
+            const messageContent = document.createElement('div');
+            messageContent.className = 'text-sm';
+            messageContent.textContent = msg.content;
+
+            contentDiv.appendChild(messageContent);
+            messageDiv.appendChild(contentDiv);
+            chatMessages.appendChild(messageDiv);
+
+            // 滚动到底部
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+        }
+
+        // 添加系统消息
+        function appendSystemMessage(msg) {
+            const isFirstMessage = chatMessages.innerHTML.includes('聊天室是空的');
+            if (isFirstMessage) chatMessages.innerHTML = '';
+
+            const messageDiv = document.createElement('div');
+            messageDiv.className = 'flex justify-center mb-3 message-appear';
+
+            const contentDiv = document.createElement('div');
+            contentDiv.className = 'bg-gray-700/30 text-gray-400 text-xs rounded-full px-3 py-1';
+
+            if (msg.userId === userId) {
+                contentDiv.textContent = `你${msg.content}`;
+            } else {
+                contentDiv.innerHTML = `<span style="color: ${msg.userColor}">${msg.userName}</span>${msg.content}`;
+            }
+
+            messageDiv.appendChild(contentDiv);
+            chatMessages.appendChild(messageDiv);
+
+            // 滚动到底部
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+        }
+
+        // 设置事件监听器
+        function setupEventListeners() {
+            // 发送消息
+            sendBtn.addEventListener('click', () => {
+                const message = messageInput.value.trim();
+                if (message) publishMessage(message);
+            });
+
+            // 回车发送消息
+            messageInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    const message = messageInput.value.trim();
+                    if (message) publishMessage(message);
+                }
+            });
+
+            // 清空聊天
+            clearBtn.addEventListener('click', () => {
+                chatMessages.innerHTML = `
+                    <div class="flex justify-center items-center h-full">
+                        <div class="text-center">
+                        <i class="fa fa-comments-o text-4xl text-gray-500 mb-3"></i>
+                        <p class="text-gray-400">聊天记录已清空</p>
+                        </div>
+                    </div>
+                `;
+            });
+
+            // 退出登录
+            logoutBtn.addEventListener('click', logout);
+            mobileLogoutBtn.addEventListener('click', logout);
+
+            // 移动端菜单
+            mobileMenuBtn.addEventListener('click', () => {
+                mobileMenu.classList.remove('translate-x-full');
+            });
+
+            closeMenuBtn.addEventListener('click', () => {
+                mobileMenu.classList.add('translate-x-full');
+            });
+
+            // 点击外部关闭移动端菜单
+            document.addEventListener('click', (e) => {
+                if (!mobileMenu.contains(e.target) && !mobileMenuBtn.contains(e.target)) {
+                    mobileMenu.classList.add('translate-x-full');
+                }
+            });
+        }
+
+        // 退出登录
+        async function logout() {
+            if (client && client.connected) {
+                publishMessage('离开了聊天室', 'system');
+                client.end();
+            }
+
+            const { error } = await supabase.auth.signOut();
+
+            if (error) {
+                console.error('退出登录失败:', error);
+                alert('退出登录失败，请重试');
+            } else {
+                window.location.reload();
+            }
+        }
+
+        // 页面卸载时断开连接
+        window.addEventListener('beforeunload', () => {
+            if (client && client.connected) {
+                publishMessage('离开了聊天室', 'system');
+                client.end();
+            }
+        });
+
+        // 初始化应用
+        init();
+    </script>
+</body>
+
+</html>
